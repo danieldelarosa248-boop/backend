@@ -353,6 +353,118 @@ export const getPlaylistItems = async (req, res) => {
   }
 };
 
+// Importar una playlist completa (paginada) + duraciones
+export const importPlaylist = async (req, res) => {
+  try {
+    const { playlistId } = req.body || {};
+    const { limit = 200 } = req.query;
+
+    if (!playlistId || typeof playlistId !== 'string') {
+      return res.status(400).json({ error: 'playlistId is required' });
+    }
+
+    const hardLimit = Math.max(1, Math.min(parseInt(limit, 10) || 200, 500));
+    const cacheKey = `playlist:import:${playlistId}:${hardLimit}`;
+
+    const result = await getCachedOrFetch(cacheKey, async () => {
+      // Obtener metadata de la playlist
+      const playlistMetaResp = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/playlists`, {
+        part: 'snippet,contentDetails',
+        id: playlistId,
+        maxResults: 1
+      });
+
+      const playlistMeta = playlistMetaResp.data?.items?.[0] || null;
+
+      // Paginación de playlistItems
+      let items = [];
+      let pageToken = undefined;
+
+      while (items.length < hardLimit) {
+        const remaining = hardLimit - items.length;
+        const pageSize = Math.min(50, remaining);
+
+        const response = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/playlistItems`, {
+          part: 'snippet,contentDetails',
+          playlistId,
+          maxResults: pageSize,
+          ...(pageToken ? { pageToken } : {})
+        });
+
+        const pageItems = response.data?.items || [];
+
+        // Filtrar entradas inválidas (privado/eliminado suele venir con snippet vacío)
+        const validPageItems = pageItems.filter((it) => {
+          const vid = it?.contentDetails?.videoId;
+          const title = it?.snippet?.title;
+          return vid && title && title !== 'Private video' && title !== 'Deleted video';
+        });
+
+        items.push(...validPageItems);
+
+        pageToken = response.data?.nextPageToken;
+        if (!pageToken) break;
+      }
+
+      // Obtener duraciones por lotes de 50
+      const videoIds = items
+        .map((it) => it.contentDetails?.videoId)
+        .filter(Boolean);
+
+      const detailsById = new Map();
+      for (let i = 0; i < videoIds.length; i += 50) {
+        const chunk = videoIds.slice(i, i + 50).join(',');
+        const detailsResponse = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/videos`, {
+          part: 'contentDetails,statistics,snippet',
+          id: chunk
+        });
+
+        (detailsResponse.data?.items || []).forEach((v) => {
+          detailsById.set(v.id, v);
+        });
+      }
+
+      const normalizedTracks = items
+        .map((it) => {
+          const videoId = it.contentDetails?.videoId;
+          const details = detailsById.get(videoId);
+          const duration = details?.contentDetails?.duration;
+          if (!duration) return null;
+
+          // Shape compatible con el frontend
+          return {
+            id: { kind: 'youtube#video', videoId },
+            snippet: {
+              ...(it.snippet || {}),
+              ...(details?.snippet || {}),
+            },
+            contentDetails: {
+              duration
+            },
+            statistics: details?.statistics
+          };
+        })
+        .filter(Boolean);
+
+      markRequestSuccess();
+
+      return {
+        playlist: playlistMeta ? { id: playlistId, snippet: playlistMeta.snippet, contentDetails: playlistMeta.contentDetails } : { id: playlistId },
+        items: normalizedTracks,
+        pageInfo: { totalResults: normalizedTracks.length }
+      };
+    });
+
+    res.json(result);
+  } catch (error) {
+    console.error('Error importing playlist:', error.response?.data || error.message);
+    res.status(500).json({ 
+      error: 'Error importing playlist',
+      details: error.response?.data?.error?.message || error.message
+    });
+  }
+};
+
 // Buscar canales/artistas
 export const searchChannels = async (req, res) => {
   try {

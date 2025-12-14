@@ -5,6 +5,7 @@ import {
   getVideoDetails,
   getRelatedVideos,
   getPlaylistItems,
+  importPlaylist,
   searchChannels,
   getChannelDetails,
   getChannelVideos,
@@ -32,6 +33,7 @@ router.get('/search', searchLimiter, searchVideos);
 router.get('/video/:videoId', getVideoDetails);
 router.get('/related/:videoId', getRelatedVideos);
 router.get('/playlist/:playlistId', getPlaylistItems);
+router.post('/playlist/import', importPlaylist);
 
 // Channel endpoints
 router.get('/channels/search', searchLimiter, searchChannels);
