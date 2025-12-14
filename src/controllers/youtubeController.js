@@ -569,9 +569,9 @@ export const getChannelDetails = async (req, res) => {
 export const getChannelVideos = async (req, res) => {
   try {
     const { channelId } = req.params;
-    const { maxResults = 20 } = req.query;
+    const { maxResults = 20, pageToken } = req.query;
 
-    const cacheKey = `channel:${channelId}:videos:${maxResults}`;
+    const cacheKey = `channel:${channelId}:videos:${maxResults}:${pageToken || 'first'}`;
     
     const result = await getCachedOrFetch(cacheKey, async () => {
       const response = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/search`, {
@@ -579,7 +579,8 @@ export const getChannelVideos = async (req, res) => {
         channelId: channelId,
         type: 'video',
         order: 'date',
-        maxResults: maxResults
+        maxResults: maxResults,
+        ...(pageToken ? { pageToken } : {})
       });
 
       // Obtener IDs de videos
@@ -612,7 +613,8 @@ export const getChannelVideos = async (req, res) => {
       
       return {
         items: detailedItems,
-        pageInfo: response.data.pageInfo
+        pageInfo: response.data.pageInfo,
+        nextPageToken: response.data.nextPageToken
       };
     });
 
