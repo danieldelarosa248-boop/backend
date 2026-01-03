@@ -143,11 +143,11 @@ export const searchVideos = async (req, res) => {
         .filter(Boolean)
         .join(',');
 
-      // Obtener detalles adicionales (duración, estadísticas) para videos
+      // Obtener detalles adicionales (duración, estadísticas, status) para videos
       let detailedItems = response.data.items;
       if (videoIds) {
         const detailsResponse = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/videos`, {
-          part: 'contentDetails,statistics',
+          part: 'contentDetails,statistics,status',
           id: videoIds
         });
 
@@ -160,7 +160,8 @@ export const searchVideos = async (req, res) => {
             return {
               ...item,
               contentDetails: details?.contentDetails,
-              statistics: details?.statistics
+              statistics: details?.statistics,
+              status: details?.status
             };
           }
           return item; // Devolver canales sin cambios
@@ -276,11 +277,11 @@ export const getRelatedVideos = async (req, res) => {
         .filter(Boolean)
         .join(',');
 
-      // Obtener detalles adicionales (duración, estadísticas) igual que en searchVideos
+      // Obtener detalles adicionales (duración, estadísticas, status) igual que en searchVideos
       let detailedItems = response.data.items;
       if (videoIds) {
         const detailsResponse = await makeApiRequestWithKeyRotation(`${YOUTUBE_API_BASE}/videos`, {
-          part: 'contentDetails,statistics',
+          part: 'contentDetails,statistics,status',
           id: videoIds
         });
 
@@ -292,7 +293,8 @@ export const getRelatedVideos = async (req, res) => {
           return {
             ...item,
             contentDetails: details?.contentDetails,
-            statistics: details?.statistics
+            statistics: details?.statistics,
+            status: details?.status
           };
         });
       }
