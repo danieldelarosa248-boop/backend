@@ -17,6 +17,7 @@ import cors from 'cors';
 import rateLimit from 'express-rate-limit';
 import youtubeRoutes from './routes/youtube.js';
 import lyricsRoutes from './routes/lyrics.js';
+import recommendationsRoutes from './routes/recommendations.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -69,6 +70,7 @@ app.get('/health', (req, res) => {
 // Routes
 app.use('/api/youtube', searchLimiter, youtubeRoutes);
 app.use('/api/lyrics', searchLimiter, lyricsRoutes);
+app.use('/api/recommendations', recommendationsRoutes);
 
 // Error handling
 app.use((err, req, res, next) => {
