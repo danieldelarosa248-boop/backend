@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { LRUCache } from 'lru-cache';
 import { getApiKeyManager } from '../utils/apiKeyManager.js';
+import { deduplicateTracks, deduplicateById } from '../utils/deduplication.js';
 
 const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';
 
@@ -127,12 +128,20 @@ export const getMoreFromArtist = async (req, res) => {
       items = items.filter(item => item.id.videoId !== excludeVideoId);
     }
 
+    // 🎯 Aplicar deduplicación inteligente
+    items = deduplicateTracks(items, {
+      similarityThreshold: 0.70,
+      preferOfficial: true,
+      debug: false
+    });
+
     // Limitar al número solicitado
     items = items.slice(0, parseInt(maxResults));
 
     res.json({
       items,
-      channelTitle: result.channelTitle
+      channelTitle: result.channelTitle,
+      deduplicated: true
     });
   } catch (error) {
     console.error('Error getting more from artist:', error.response?.data || error.message);
@@ -412,10 +421,16 @@ export const getDiscoverSongs = async (req, res) => {
             status: details.status
           };
         })
-        .filter(Boolean)
-        .slice(0, parseInt(maxResults));
+        .filter(Boolean);
 
-      return { items: detailedItems };
+      // 🎯 Aplicar deduplicación inteligente
+      const uniqueItems = deduplicateTracks(detailedItems, {
+        similarityThreshold: 0.75,
+        preferOfficial: true,
+        debug: false
+      });
+
+      return { items: uniqueItems.slice(0, parseInt(maxResults)), deduplicated: true };
     });
 
     res.json(result);
