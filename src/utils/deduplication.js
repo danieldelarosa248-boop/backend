@@ -373,7 +373,7 @@ function isDuplicate(track1, track2, threshold = 0.75) {
   return titleSim >= threshold;
 }
 
-module.exports = {
+export {
   deduplicateTracks,
   deduplicateById,
   isDuplicate,
