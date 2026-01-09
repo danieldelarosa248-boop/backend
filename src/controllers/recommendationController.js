@@ -144,60 +144,111 @@ export const getMoreFromArtist = async (req, res) => {
 };
 
 /**
- * Obtener artistas similares basado en videos relacionados
+ * Obtener artistas similares basado en búsqueda por nombre de artista
  * GET /api/recommendations/similar-artists/:channelId
  */
 export const getSimilarArtists = async (req, res) => {
   try {
     const { channelId } = req.params;
-    const { videoId, maxResults = 5 } = req.query;
+    const { artistName, maxResults = 5 } = req.query;
 
-    if (!channelId && !videoId) {
-      return res.status(400).json({ error: 'channelId or videoId is required' });
+    if (!channelId) {
+      return res.status(400).json({ error: 'channelId is required' });
     }
 
-    const cacheKey = `similar-artists:${channelId || videoId}:${maxResults}`;
+    // Necesitamos el nombre del artista para buscar similares
+    let searchArtistName = artistName;
+    
+    // Si no viene el nombre, obtenerlo del canal
+    if (!searchArtistName) {
+      try {
+        const channelResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/channels`, {
+          part: 'snippet',
+          id: channelId
+        });
+        searchArtistName = channelResponse.data.items?.[0]?.snippet?.title || '';
+      } catch (e) {
+        console.log('Could not fetch channel name:', e.message);
+      }
+    }
+
+    if (!searchArtistName) {
+      return res.json({ artists: [] });
+    }
+
+    const cacheKey = `similar-artists:${channelId}:${searchArtistName}:${maxResults}`;
     
     const result = await getCachedOrFetch(cacheKey, async () => {
-      let relatedVideos = [];
+      // Limpiar nombre del artista
+      const cleanArtistName = searchArtistName
+        .replace(' - Topic', '')
+        .replace('VEVO', '')
+        .replace('Official', '')
+        .trim();
+      
+      // Buscar canales similares usando el nombre del artista + "music" o género
+      const searchQueries = [
+        `${cleanArtistName} similar artists music`,
+        `artists like ${cleanArtistName}`,
+        `${cleanArtistName} type beat` // Para encontrar artistas del mismo estilo
+      ];
 
-      // Si tenemos videoId, obtener videos relacionados
-      if (videoId) {
-        const relatedResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/search`, {
-          part: 'snippet',
-          relatedToVideoId: videoId,
-          type: 'video',
-          maxResults: 50 // Pedir muchos para tener variedad de artistas
-        });
-        relatedVideos = relatedResponse.data.items || [];
-      }
+      const allArtists = new Map();
 
-      // Contar frecuencia de cada canal (artista)
-      const artistCount = {};
-      for (const video of relatedVideos) {
-        const artistId = video.snippet?.channelId;
-        const artistName = video.snippet?.channelTitle;
-        
-        if (!artistId || artistId === channelId) continue; // Excluir artista actual
-        
-        if (!artistCount[artistId]) {
-          artistCount[artistId] = {
-            channelId: artistId,
-            channelTitle: artistName,
-            count: 0,
-            sampleVideo: video
-          };
+      // Hacer búsquedas y agregar artistas únicos
+      for (const query of searchQueries.slice(0, 2)) { // Solo 2 búsquedas para no gastar quota
+        try {
+          const searchResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/search`, {
+            part: 'snippet',
+            q: query,
+            type: 'channel',
+            maxResults: 10,
+            relevanceLanguage: 'es'
+          });
+
+          for (const item of searchResponse.data.items || []) {
+            const id = item.id.channelId || item.snippet?.channelId;
+            if (id && id !== channelId && !allArtists.has(id)) {
+              allArtists.set(id, {
+                channelId: id,
+                channelTitle: item.snippet?.channelTitle || item.snippet?.title,
+                thumbnail: item.snippet?.thumbnails?.default?.url,
+                description: item.snippet?.description
+              });
+            }
+          }
+        } catch (e) {
+          console.log('Search query failed:', query, e.message);
         }
-        artistCount[artistId].count++;
       }
 
-      // Ordenar por frecuencia y tomar top
-      const sortedArtists = Object.values(artistCount)
-        .sort((a, b) => b.count - a.count)
-        .slice(0, parseInt(maxResults));
+      // También buscar videos del género y extraer artistas
+      try {
+        const videoSearchResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/search`, {
+          part: 'snippet',
+          q: `${cleanArtistName} music`,
+          type: 'video',
+          videoCategoryId: '10', // Música
+          maxResults: 20
+        });
 
-      // Obtener detalles de los canales
-      const channelIds = sortedArtists.map(a => a.channelId).join(',');
+        for (const item of videoSearchResponse.data.items || []) {
+          const id = item.snippet?.channelId;
+          const title = item.snippet?.channelTitle;
+          if (id && id !== channelId && !allArtists.has(id)) {
+            allArtists.set(id, {
+              channelId: id,
+              channelTitle: title,
+              thumbnail: item.snippet?.thumbnails?.default?.url
+            });
+          }
+        }
+      } catch (e) {
+        console.log('Video search failed:', e.message);
+      }
+
+      // Obtener estadísticas de los canales encontrados
+      const channelIds = Array.from(allArtists.keys()).slice(0, 15).join(',');
       
       if (!channelIds) {
         return { artists: [] };
@@ -208,21 +259,31 @@ export const getSimilarArtists = async (req, res) => {
         id: channelIds
       });
 
-      // Combinar datos
-      const detailedArtists = sortedArtists.map(artist => {
-        const channelDetails = channelsResponse.data.items.find(c => c.id === artist.channelId);
-        return {
-          channelId: artist.channelId,
-          channelTitle: artist.channelTitle,
-          thumbnail: channelDetails?.snippet?.thumbnails?.default?.url || 
-                     artist.sampleVideo?.snippet?.thumbnails?.default?.url,
-          subscriberCount: channelDetails?.statistics?.subscriberCount,
-          videoCount: channelDetails?.statistics?.videoCount,
-          relevanceScore: artist.count
-        };
-      });
+      // Combinar y filtrar
+      const detailedArtists = [];
+      for (const channel of channelsResponse.data.items || []) {
+        // Filtrar canales que no parecen ser artistas musicales
+        const videoCount = parseInt(channel.statistics?.videoCount || '0');
+        const subscriberCount = parseInt(channel.statistics?.subscriberCount || '0');
+        
+        // Debe tener al menos algunos videos y suscriptores
+        if (videoCount < 5 || subscriberCount < 1000) continue;
 
-      return { artists: detailedArtists };
+        detailedArtists.push({
+          channelId: channel.id,
+          channelTitle: channel.snippet?.title,
+          thumbnail: channel.snippet?.thumbnails?.default?.url,
+          subscriberCount: channel.statistics?.subscriberCount,
+          videoCount: channel.statistics?.videoCount
+        });
+      }
+
+      // Ordenar por suscriptores y tomar top
+      detailedArtists.sort((a, b) => 
+        parseInt(b.subscriberCount || '0') - parseInt(a.subscriberCount || '0')
+      );
+
+      return { artists: detailedArtists.slice(0, parseInt(maxResults)) };
     });
 
     res.json(result);
@@ -236,37 +297,84 @@ export const getSimilarArtists = async (req, res) => {
 };
 
 /**
- * Obtener canciones de artistas similares (para la cola)
+ * Obtener canciones para descubrir basado en el título/artista actual
  * GET /api/recommendations/discover/:videoId
  */
 export const getDiscoverSongs = async (req, res) => {
   try {
     const { videoId } = req.params;
-    const { maxResults = 10, excludeChannelId } = req.query;
+    const { maxResults = 10, excludeChannelId, songTitle, artistName } = req.query;
 
-    if (!videoId) {
-      return res.status(400).json({ error: 'videoId is required' });
+    if (!videoId && !songTitle) {
+      return res.status(400).json({ error: 'videoId or songTitle is required' });
     }
 
-    const cacheKey = `discover:${videoId}:${maxResults}`;
+    const cacheKey = `discover:${videoId || songTitle}:${maxResults}`;
     
     const result = await getCachedOrFetch(cacheKey, async () => {
-      // Obtener videos relacionados
-      const relatedResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/search`, {
+      let searchQuery = '';
+      
+      // Si tenemos título de canción, usarlo para buscar similares
+      if (songTitle) {
+        // Limpiar el título
+        const cleanTitle = songTitle
+          .replace(/\(Official.*?\)/gi, '')
+          .replace(/\(Lyric.*?\)/gi, '')
+          .replace(/\(Audio.*?\)/gi, '')
+          .replace(/\[.*?\]/g, '')
+          .replace(/ft\.|feat\./gi, '')
+          .trim();
+        
+        // Extraer palabras clave del título
+        const keywords = cleanTitle.split(/\s+/).slice(0, 3).join(' ');
+        searchQuery = `${keywords} music`;
+      } else if (artistName) {
+        searchQuery = `${artistName.replace(' - Topic', '')} music mix`;
+      } else {
+        // Fallback: obtener info del video
+        try {
+          const videoResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/videos`, {
+            part: 'snippet',
+            id: videoId
+          });
+          const videoInfo = videoResponse.data.items?.[0];
+          if (videoInfo) {
+            const title = videoInfo.snippet?.title || '';
+            const channel = videoInfo.snippet?.channelTitle?.replace(' - Topic', '') || '';
+            searchQuery = `${channel} music similar`;
+          }
+        } catch (e) {
+          console.log('Could not fetch video info:', e.message);
+        }
+      }
+
+      if (!searchQuery) {
+        return { items: [] };
+      }
+
+      // Buscar videos musicales similares
+      const searchResponse = await makeApiRequest(`${YOUTUBE_API_BASE}/search`, {
         part: 'snippet',
-        relatedToVideoId: videoId,
+        q: searchQuery,
         type: 'video',
-        maxResults: 30
+        videoCategoryId: '10', // Música
+        maxResults: 25,
+        relevanceLanguage: 'es'
       });
 
-      const relatedVideos = relatedResponse.data.items || [];
+      let videos = searchResponse.data.items || [];
       
-      // Filtrar videos de artistas diferentes al actual
-      const fromOtherArtists = excludeChannelId 
-        ? relatedVideos.filter(v => v.snippet?.channelId !== excludeChannelId)
-        : relatedVideos;
+      // Filtrar videos del mismo canal si se especifica
+      if (excludeChannelId) {
+        videos = videos.filter(v => v.snippet?.channelId !== excludeChannelId);
+      }
 
-      const videoIds = fromOtherArtists
+      // Filtrar el video actual
+      if (videoId) {
+        videos = videos.filter(v => v.id.videoId !== videoId);
+      }
+
+      const videoIds = videos
         .map(item => item.id.videoId)
         .filter(Boolean)
         .join(',');
@@ -282,7 +390,7 @@ export const getDiscoverSongs = async (req, res) => {
       });
 
       // Combinar y filtrar
-      const detailedItems = fromOtherArtists
+      const detailedItems = videos
         .map(item => {
           const details = detailsResponse.data.items.find(d => d.id === item.id.videoId);
           if (!details) return null;
